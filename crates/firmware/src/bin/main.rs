@@ -2003,17 +2003,22 @@ async fn main(spawner: Spawner) -> ! {
     sleep_until_wake(&mut i2c, config.refresh_secs());
 }
 
-/// Approximate Li-ion state of charge from resting cell voltage
+/// State of charge from cell voltage read just after wake, measured on the 1500 mAh pouch from
+/// full to brownout (0%)
 fn battery_percent_from_mv(mv: u16) -> u8 {
-    const CURVE: [(u16, u8); 8] = [
-        (3300, 0),
-        (3600, 10),
-        (3700, 30),
-        (3800, 55),
-        (3900, 70),
-        (4000, 82),
-        (4100, 93),
-        (4200, 100),
+    const CURVE: [(u16, u8); 12] = [
+        (2969, 0),
+        (3444, 5),
+        (3511, 10),
+        (3582, 20),
+        (3624, 30),
+        (3651, 40),
+        (3694, 50),
+        (3783, 60),
+        (3869, 70),
+        (3962, 80),
+        (4061, 90),
+        (4163, 100),
     ];
     if mv <= CURVE[0].0 {
         return 0;
