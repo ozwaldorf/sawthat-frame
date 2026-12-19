@@ -123,7 +123,13 @@
         <li class="card">
           <span class="step-num">04</span>
           <div>
-            <h3>Install or update</h3>
+            <div class="step-head">
+              <h3>Install or update</h3>
+              <label class="check" id="install-demo-label">
+                <input type="checkbox" id="install-demo">
+                Demo mode
+              </label>
+            </div>
             <form class="installer" id="installer" novalidate>
               <div class="install-form" id="install-form">
                 <fieldset class="settings" id="install-settings">
@@ -144,6 +150,13 @@
                   <label class="field wide">
                     <span>Artwork Font <small>optional, TTF or OTF up to 4 MB</small></span>
                     <input id="setting-font" type="file" accept=".ttf,.otf">
+                  </label>
+                </fieldset>
+                <fieldset class="settings" id="install-demo-settings" hidden>
+                  <p class="muted">For a frame to give away. It shows this message with setup instructions until it gets WiFi and a SawThat user.</p>
+                  <label class="field wide">
+                    <span>Message <small>optional, up to 200 characters</small></span>
+                    <textarea id="setting-message" rows="3" maxlength="200" autocomplete="off"></textarea>
                   </label>
                 </fieldset>
                 <div class="install-actions">
@@ -176,7 +189,7 @@
           <span class="step-num">05</span>
           <div>
             <h3>Wait for the first sync</h3>
-            <p>The frame joins WiFi, fetches your concerts and renders the artwork with a progress bar on screen. If a setting is missing or the network fails, it shows a setup screen naming the problem.</p>
+            <p>The frame joins WiFi, fetches your concerts and renders the artwork with a progress bar on screen. Without WiFi or a SawThat user it shows setup instructions with the address of this page; come back, enter them and connect again. If a setting is invalid or the network fails, it shows a setup screen naming the problem.</p>
           </div>
         </li>
       </ol>
@@ -237,6 +250,9 @@
     const pass = $("setting-pass");
     const user = $("setting-user");
     const fontInput = $("setting-font");
+    const demo = $("install-demo");
+    const demoSettings = $("install-demo-settings");
+    const demoMessage = $("setting-message");
 
     const form = $("install-form");
 
@@ -302,6 +318,12 @@
       return area;
     }
 
+    // Demo mode swaps the settings for the message the frame shows until it is set up
+    demo.addEventListener("change", () => {
+      settings.hidden = demo.checked;
+      demoSettings.hidden = !demo.checked;
+    });
+
     // Whether any setting is entered; with none, the frame's own are left as they are
     const hasSettings = () => [ssid, pass, user].some((field) => field.value.trim());
 
@@ -323,11 +345,19 @@
       return [ssid, pass, user].every((field) => field.reportValidity());
     }
 
+    // The lines for the settings sector. Demo mode clears the settings that make a frame set up
+    // and sets the message, with its backslashes doubled and its line breaks as \n; settings
+    // clear the message.
+    function settingsLines() {
+      const message = demoMessage.value.trim().replaceAll("\\", "\\\\").replaceAll(/\r?\n/g, "\\n");
+      return demo.checked
+        ? `WIFI_SSID=\nWIFI_PASS=\nSAWTHAT_USER_ID=\nDEMO_MESSAGE=${message}\n`
+        : `WIFI_SSID=${ssid.value.trim()}\nWIFI_PASS=${pass.value.trim()}\nSAWTHAT_USER_ID=${user.value.trim()}\nDEMO_MESSAGE=\n`;
+    }
+
     // The settings sector: magic, length and FNV-1a hash of the lines (little endian), the lines
     function settingsSector() {
-      const lines = new TextEncoder().encode(
-        `WIFI_SSID=${ssid.value.trim()}\nWIFI_PASS=${pass.value.trim()}\nSAWTHAT_USER_ID=${user.value.trim()}\n`,
-      );
+      const lines = new TextEncoder().encode(settingsLines());
       let hash = 0x811c9dc5;
       for (const byte of lines) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
       const sector = new Uint8Array(SECTOR).fill(0xff);
@@ -520,7 +550,7 @@
 
     // Follows the restarted frame's log, showing `done` with the note `check` has on its boot
     async function watch(port, done, check = () => "") {
-      form.hidden = true;
+      form.hidden = $("install-demo-label").hidden = true;
       // Flashing is over; watching the log is safe to leave
       busy = false;
       await watchFrame(port.getInfo(), (boot) => {
@@ -605,7 +635,7 @@
       const done = installed
         ? `Installed ${release}${revision}${found ? `, replacing v${found}` : ""}`
         : files.length
-          ? `Settings sent. The frame already runs ${release}, and applies them as it starts.`
+          ? `${demo.checked ? "Demo mode" : "Settings"} sent. The frame already runs ${release}, and applies it as it starts.`
           : `Nothing to do. The frame already runs ${release}; enter settings to change them.`;
       await watch(port, done, (boot) =>
         installed &&
@@ -716,12 +746,14 @@
       event.preventDefault();
       // The settings and the font for their partitions, or nothing to leave the frame's own
       const files = [];
-      if (hasSettings()) {
-        if (!validSettings()) return;
+      if (demo.checked || hasSettings()) {
+        if (!demo.checked && !validSettings()) return;
         files.push({ data: settingsSector(), address: SETTINGS_OFFSET, partition: "settings" });
       }
-      if (!fontInput.reportValidity()) return;
-      if (fontData) files.push({ data: fontData, address: FONT_OFFSET, partition: "font" });
+      if (!demo.checked) {
+        if (!fontInput.reportValidity()) return;
+        if (fontData) files.push({ data: fontData, address: FONT_OFFSET, partition: "font" });
+      }
       let port;
       try {
         port = await requestFrame();
@@ -730,7 +762,7 @@
       }
 
       busy = true;
-      button.disabled = settings.disabled = true;
+      button.disabled = settings.disabled = demoSettings.disabled = demo.disabled = true;
       try {
         await setUp(port, files);
       } catch (err) {
@@ -743,7 +775,7 @@
         button.textContent = "Try again";
       } finally {
         busy = false;
-        button.disabled = settings.disabled = false;
+        button.disabled = settings.disabled = demoSettings.disabled = demo.disabled = false;
       }
     });
   </script>

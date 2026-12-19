@@ -510,7 +510,8 @@ pre code {
 }
 
 /* 16px text, as iOS zooms the page into inputs with smaller text */
-.field input {
+.field input,
+.field textarea {
   width: 100%;
   min-width: 0;
   height: 44px;
@@ -545,7 +546,15 @@ pre code {
   cursor: pointer;
 }
 
-.field input:focus {
+.field textarea {
+  height: auto;
+  padding-block: var(--s3);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.field input:focus,
+.field textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
   border-color: var(--accent);
