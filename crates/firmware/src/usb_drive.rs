@@ -490,6 +490,7 @@ pub async fn serve<D: BlockDevice>(
             {
                 return Exit::Ejected;
             }
+            crate::watchdog::feed();
             tick();
             if stop() {
                 return Exit::Stopped;

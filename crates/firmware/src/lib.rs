@@ -18,6 +18,7 @@ pub mod sleep;
 pub mod symbols;
 pub mod sync;
 pub mod usb_drive;
+pub mod watchdog;
 
 /// Timestamped logger for the `log` crate - adds timestamps to all log messages
 pub struct TimestampLogger;

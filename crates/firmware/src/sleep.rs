@@ -39,6 +39,7 @@ pub fn deep_sleep(pins: impl IntoIterator<Item = AnyPin<'static>>, seconds: Opti
         Some(secs) => low_power.set_wakeup_deadline(Instant::now() + Duration::from_secs(secs)),
         None => low_power.clear_wakeup_deadline(),
     }
+    crate::watchdog::stop();
     // Let serial output flush
     Delay::new().delay_millis(100);
     low_power.sleep_deep(RtcSleepConfig::deep())

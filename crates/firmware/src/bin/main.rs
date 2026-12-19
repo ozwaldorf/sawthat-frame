@@ -66,7 +66,7 @@ use sawthat_frame_firmware::ota;
 use sawthat_frame_firmware::progress;
 use sawthat_frame_firmware::sync::{self, TLS_READ_BUF_SIZE, TLS_WRITE_BUF_SIZE};
 use sawthat_frame_firmware::usb_drive;
-use sawthat_frame_firmware::{crash, sleep};
+use sawthat_frame_firmware::{crash, sleep, watchdog};
 use sawthat_render::Renderer;
 use sawthat_render::concerts::Concert;
 
@@ -86,6 +86,8 @@ macro_rules! mk_static {
 const WIFI_TIMEOUT: Duration = Duration::from_secs(60);
 /// Delay between WiFi connection attempts
 const WIFI_RETRY_SECS: u64 = 5;
+/// Longest to wait for a disconnect before powering the radio down anyway
+const WIFI_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// TCP socket buffer sizes (allocated in PSRAM, see `alloc_tcp_state`)
 const TCP_RX_SIZE: usize = 8192;
 const TCP_TX_SIZE: usize = 1024;
@@ -563,6 +565,7 @@ async fn main(spawner: Spawner) -> ! {
     esp_alloc::psram_allocator!(&psram);
     esp_alloc::heap_allocator!(#[ram(reclaimed)] size: 64 * 1024);
     esp_alloc::heap_allocator!(size: 36 * 1024);
+    watchdog::start();
 
     // RTOS provides the embassy time driver, so it must start before any Timer is awaited
     let timg0 = TimerGroup::new(peripherals.TIMG0);
@@ -982,6 +985,7 @@ async fn main(spawner: Spawner) -> ! {
             let (mut panel_busy, mut panel_asleep) = (false, false);
             start_button_monitor();
             loop {
+                watchdog::feed();
                 if draw && !epd.is_busy() {
                     draw = false;
                     if core::mem::take(&mut panel_asleep) {
@@ -1283,6 +1287,7 @@ async fn main(spawner: Spawner) -> ! {
                             Some(release) => {
                                 start_together();
                                 show_update_notice!(&version, true);
+                                watchdog::feed();
                                 let installed =
                                     match sync::download_release(&mut net, &release).await {
                                         Err(e) => {
@@ -1290,6 +1295,7 @@ async fn main(spawner: Spawner) -> ! {
                                             false
                                         }
                                         Ok(image) => {
+                                            watchdog::feed();
                                             let result = match ota::check_image(&release, &image) {
                                                 Ok(()) => ota::install(&mut flash, &image).await,
                                                 Err(e) => Err(e),
@@ -1695,6 +1701,7 @@ async fn main(spawner: Spawner) -> ! {
                                 let concert = &concerts[i];
                                 completed += 1;
                                 in_flight -= 1;
+                                watchdog::feed();
                                 match image {
                                     Ok(image) => {
                                         match cache.write_image(&concert.path, orientation, &image) {
@@ -1722,6 +1729,7 @@ async fn main(spawner: Spawner) -> ! {
                             &missing,
                             layout_size(orientation),
                             async |i, cover| {
+                                watchdog::feed();
                                 match cover {
                                     Ok(jpeg) => {
                                         RENDER_JOBS
@@ -1867,6 +1875,7 @@ async fn main(spawner: Spawner) -> ! {
         // Presses made while a screen is fetched or composed wait for its refresh
         arm_button_monitor();
         loop {
+            watchdog::feed();
             // After showing every item, sync before starting over
             if !items.is_empty() && index >= items.len() {
                 info!("All concerts shown");
@@ -2623,8 +2632,10 @@ async fn wifi_connect(controller: &mut WifiController<'static>, config: &Config)
 /// Disconnect, and drop the controller to power the radio down
 async fn wifi_stop(controller: &mut Option<WifiController<'static>>) {
     if let Some(mut controller) = controller.take() {
-        if let Err(e) = controller.disconnect_async().await {
-            info!("Disconnect error (may already be disconnected): {:?}", e);
+        match with_timeout(WIFI_STOP_TIMEOUT, controller.disconnect_async()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => info!("Disconnect error (may already be disconnected): {:?}", e),
+            Err(_) => info!("Disconnect timed out"),
         }
         info!("WiFi stopped");
     }
