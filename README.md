@@ -60,7 +60,7 @@ and edit the generated template over [USB](#usb-drive-mode).
 
 A frame with an SD card but no `WIFI_SSID` or `SAWTHAT_USER_ID` shows instructions for setting it
 up from the web installer, beside a few example posters. It does not use WiFi. Connected to a computer it
-stays awake for five minutes after a wake so the installer can reach it; press KEY to wake it
+stays awake for a minute after a wake so the installer can reach it; press KEY to wake it
 again. Hold KEY to rotate the screen, or tap BOOT to edit `CONFIG.TXT` in
 [USB drive mode](#usb-drive-mode).
 

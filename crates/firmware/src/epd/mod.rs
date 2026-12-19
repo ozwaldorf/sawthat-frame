@@ -337,9 +337,10 @@ where
         self.refresh_start(delay)
     }
 
-    /// Check if display is still busy refreshing.
+    /// Check if display is still busy refreshing. A sleeping panel is not, though it holds
+    /// BUSY low.
     pub fn is_busy(&mut self) -> bool {
-        self.busy.is_low().unwrap_or(true)
+        !self.asleep && self.busy.is_low().unwrap_or(true)
     }
 
     /// Finish display refresh after polling `is_busy()` returns false.

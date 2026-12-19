@@ -108,7 +108,7 @@ const BUTTON_POLL_MS: u64 = 50;
 const DIALOG_HOLD_MS: u64 = 1000;
 /// How long the demo screen keeps the frame awake while a computer is connected, so the web
 /// installer can reach it over USB serial
-const DEMO_AWAKE: Duration = Duration::from_secs(300);
+const DEMO_AWAKE: Duration = Duration::from_secs(60);
 /// Identifies the demo screen in `message_hash`, before its message
 const DEMO_SCREEN: &str = "demo\n";
 /// AXP2101 PMIC I2C address and fuel gauge percentage register
