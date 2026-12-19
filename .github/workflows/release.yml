@@ -149,6 +149,10 @@ jobs:
           stem="sawthat-frame-${GITHUB_REF_NAME}-${GITHUB_SHA::10}"
           firmware="$stem.bin"
           app="$stem.app.bin"
+          # The page names the release it installs
+          placeholder='<p class="meta" id="version" hidden></p>'
+          grep -qF "$placeholder" _site/index.html
+          sed -i "s|$placeholder|<p class=\"meta\">Latest release ${GITHUB_REF_NAME}</p>|" _site/index.html
           cp "dist/sawthat-frame-${GITHUB_REF_NAME}.bin" "_site/$firmware"
           cp "dist/sawthat-frame-${GITHUB_REF_NAME}.app.bin" "_site/$app"
           jq -n --arg version "$GITHUB_REF_NAME" --arg revision "${GITHUB_SHA::10}" --arg firmware "$firmware" \

@@ -41,6 +41,7 @@
           <a class="button primary" href="#install">Install firmware</a>
           <a class="button" href="https://github.com/ozwaldorf/sawthat-frame">View source</a>
         </div>
+        <!-- Filled in with the release when the site is published (see release.yml) -->
         <p class="meta" id="version" hidden></p>
       </div>
       <img class="hero-photo" src="photos/frame_horiz.webp" alt="The frame on a shelf showing two concert posters side by side">
@@ -220,16 +221,6 @@
     </div>
   </footer>
 
-  <script>
-    fetch("manifest.json", { cache: "no-cache" })
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((m) => {
-        const el = document.getElementById("version");
-        el.textContent = `Latest release ${m.version}`;
-        el.hidden = false;
-      })
-      .catch(() => {});
-  </script>
   <script type="module">
     // Espressif's prebuilt esptool-js, the flasher that esp-web-tools uses, driven by this page
     const ESPTOOL = "https://cdn.jsdelivr.net/npm/esptool-js@0.6.1/bundle.js";
