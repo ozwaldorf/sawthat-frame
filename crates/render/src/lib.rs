@@ -16,10 +16,10 @@ pub mod color;
 pub mod concerts;
 pub mod dither;
 pub mod palette;
+pub mod raster;
 pub mod resize;
 pub mod text;
 
-use ab_glyph::FontRef;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -77,7 +77,7 @@ pub fn decode_jpeg(data: &[u8]) -> Result<RgbImage, RenderError> {
 pub struct Renderer {
     pub adjuster: Adjuster,
     pub palette: OklabPalette,
-    pub font: FontRef<'static>,
+    pub font: text::Font,
 }
 
 impl Renderer {
@@ -86,7 +86,7 @@ impl Renderer {
     }
 
     /// Renderer drawing concert text with `font`
-    pub fn with_font(font: FontRef<'static>) -> Self {
+    pub fn with_font(font: text::Font) -> Self {
         Self {
             adjuster: Adjuster::new(),
             palette: OklabPalette::new(),

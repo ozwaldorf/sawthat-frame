@@ -85,15 +85,14 @@ fn djb2(hash: u32, bytes: &[u8]) -> u32 {
         .fold(hash, |h, &b| h.wrapping_mul(33).wrapping_add(b as u32))
 }
 
-/// Image identity: the item path, and the font it is rendered with (0 for the embedded font,
-/// which keeps the hash of the path alone)
+/// Bumped when artwork is drawn differently, so cached images are rendered again
+const RENDER_REVISION: u8 = 1;
+
+/// Image identity: the item path, the font it is rendered with (0 for the embedded font) and
+/// the render revision
 fn image_hash(path: &str, font_id: u32) -> u32 {
-    let hash = djb2(5381, path.as_bytes());
-    if font_id == 0 {
-        hash
-    } else {
-        djb2(hash, &font_id.to_le_bytes())
-    }
+    let hash = djb2(djb2(5381, path.as_bytes()), &font_id.to_le_bytes());
+    djb2(hash, &[RENDER_REVISION])
 }
 
 /// Cache filename for an image: 8-char hash + .IMG (FAT 8.3 compatible)

@@ -1,25 +1,81 @@
 //! Text rendering onto packed palette-indexed buffers.
 
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use alloc::string::String;
+use alloc::vec::Vec;
+use skrifa::{
+    DrawMemory, FontRef, GlyphId, HintOptions, RasterTarget, ScalerFont,
+    raw::{TableProvider, tables::kern::SubtableKind},
+};
 
 use crate::palette::{BLACK, WHITE};
+use crate::raster::Outline;
 
 static FONT_DATA: &[u8] = include_bytes!("../assets/IBMPlexMono-Bold.ttf");
 
-/// Band name sizes, largest first
-const BAND_SIZES: &[f32] = &[48.0, 40.0, 32.0, 24.0, 20.0];
+/// Band name sizes, largest first. With the date and venue sizes, they give the embedded font
+/// whole pixel advances wherever one fits.
+const BAND_SIZES: &[f32] = &[45.5, 39.0, 32.5, 26.0, 19.5];
 /// Venue sizes, largest first
-const VENUE_SIZES: &[f32] = &[24.0, 20.0, 16.0];
+const VENUE_SIZES: &[f32] = &[26.0, 19.5, 16.0];
+const DATE_SIZE: f32 = 26.0;
+
+/// A parsed font, hinted by its own instructions when drawn
+pub struct Font {
+    font: skrifa::Font,
+    /// For the tables `font` has no view of
+    tables: Option<FontRef<'static>>,
+}
+
+impl Font {
+    fn new(data: &'static [u8]) -> Option<Self> {
+        Some(Self {
+            font: skrifa::Font::new(data, 0)?,
+            tables: FontRef::from_index(data, 0).ok(),
+        })
+    }
+
+    fn glyph(&self, c: char) -> GlyphId {
+        self.font.charmap().map_unicode(c).unwrap_or_default()
+    }
+
+    /// Whole pixels per em that make a line `size` px tall, and the line's ascender in font
+    /// units. Hinting needs a whole number.
+    fn ppem(&self, size: f32) -> (f32, f32) {
+        let upem = self.font.units_per_em() as f32;
+        let line = self.font.metrics().h_line().unwrap_or_default();
+        let (ascender, descender) = (line.ascender.to_f32(), line.descender.to_f32());
+        let height = if ascender > descender {
+            ascender - descender
+        } else {
+            upem
+        };
+        (libm::roundf(size * upem / height).max(1.0), ascender)
+    }
+
+    /// Kerning between two glyphs in font units, from the `kern` table
+    fn kern(&self, left: GlyphId, right: GlyphId) -> i32 {
+        let Some(kern) = self.tables.as_ref().and_then(|tables| tables.kern().ok()) else {
+            return 0;
+        };
+        kern.subtables()
+            .filter_map(Result::ok)
+            .filter(|table| table.is_horizontal() && !table.is_cross_stream())
+            .filter_map(|table| match table.kind().ok()? {
+                SubtableKind::Format0(pairs) => pairs.kerning(left, right),
+                _ => None,
+            })
+            .sum()
+    }
+}
 
 /// Parse the embedded font; keep the result around rather than calling this per draw
-pub fn font() -> FontRef<'static> {
-    FontRef::try_from_slice(FONT_DATA).expect("embedded font is invalid")
+pub fn font() -> Font {
+    Font::new(FONT_DATA).expect("embedded font is invalid")
 }
 
 /// Parse a TTF/OTF font, or `None` if it is invalid
-pub fn parse_font(data: &'static [u8]) -> Option<FontRef<'static>> {
-    FontRef::try_from_slice(data).ok()
+pub fn parse_font(data: &'static [u8]) -> Option<Font> {
+    Font::new(data)
 }
 
 /// Concert info shown below the artwork
@@ -81,96 +137,128 @@ pub fn unescape(value: &str, max: usize) -> String {
 }
 
 /// `text` with `?` in place of characters the font has no glyph for; line breaks are kept
-pub fn replace_missing(font: &FontRef, text: &str) -> String {
+pub fn replace_missing(font: &Font, text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\n' => c,
-            _ if font.glyph_id(c).0 == 0 => '?',
+            _ if font.glyph(c) == GlyphId::NOTDEF => '?',
             _ => c,
         })
         .collect()
 }
 
-/// Width of `text` at `size` px
-pub fn text_width(font: &FontRef, text: &str, size: f32) -> f32 {
-    let scaled = font.as_scaled(PxScale::from(size));
-    text.chars()
-        .map(|c| scaled.h_advance(font.glyph_id(c)))
-        .sum()
+/// Whole pixels from the top of a line at `size` px down to its baseline
+pub fn ascent(font: &Font, size: f32) -> f32 {
+    let (ppem, ascender) = font.ppem(size);
+    libm::roundf(ascender * ppem / font.font.units_per_em() as f32)
 }
 
-/// Draw `text` with its top at `y`, starting at `x`
+/// Call `glyph` with each glyph of `text` at `size` px and its pen offset, returning the width.
+/// Advances include kerning and are whole pixels, so a glyph is drawn the same everywhere.
+fn layout(font: &Font, text: &str, size: f32, mut glyph: impl FnMut(GlyphId, f32)) -> f32 {
+    let (ppem, _) = font.ppem(size);
+    let metrics = font.font.glyph_metrics().scaled_f32(ppem);
+    let scale = ppem / font.font.units_per_em() as f32;
+    let mut pen = 0.0;
+    let mut ids = text.chars().map(|c| font.glyph(c)).peekable();
+    while let Some(id) = ids.next() {
+        glyph(id, pen);
+        let kern = ids.peek().map_or(0, |&next| font.kern(id, next));
+        pen += libm::roundf(metrics.h_advance(id) + kern as f32 * scale);
+    }
+    pen
+}
+
+/// Width of `text` at `size` px
+pub fn text_width(font: &Font, text: &str, size: f32) -> f32 {
+    layout(font, text, size, |_, _| {})
+}
+
+/// Draw `text` with its top at `y`, starting at `x`; both are snapped to whole pixels
 pub fn draw_text(
     canvas: &mut Canvas,
-    font: &FontRef,
+    font: &Font,
     text: &str,
     size: f32,
     (x, y): (f32, f32),
     color: u8,
 ) {
-    let scale = PxScale::from(size);
-    let scaled = font.as_scaled(scale);
-    let mut cursor = x;
+    let scaler = scaler(font, size);
+    let (x, baseline) = (
+        libm::roundf(x) as i32,
+        (libm::roundf(y) + ascent(font, size)) as i32,
+    );
+    let mut memory = Vec::new();
+    layout(font, text, size, |id, pen| {
+        let origin = (x.saturating_add(pen as i32), baseline);
+        draw_glyph(canvas, &scaler, &mut memory, id, origin, color);
+    });
+}
 
-    for c in text.chars() {
-        let id = font.glyph_id(c);
-        let glyph = id.with_scale_and_position(scale, point(cursor, y + size * 0.8));
-        if let Some(outlined) = font.outline_glyph(glyph) {
-            let bounds = outlined.px_bounds();
-            outlined.draw(|gx, gy, coverage| {
-                let px = bounds.min.x as i32 + gx as i32;
-                let py = bounds.min.y as i32 + gy as i32;
-                if coverage > 0.5
-                    && px >= 0
-                    && py >= 0
-                    && (px as u32) < canvas.width
-                    && (py as u32) < canvas.height
-                {
-                    canvas.set(px as u32, py as u32, color);
-                }
-            });
-        }
-        cursor += scaled.h_advance(id);
-    }
+/// Scaler hinting `font` at `size` px. Kept out of line, as is `draw_glyph`, so the stack each
+/// needs is not held through the other.
+#[inline(never)]
+fn scaler(font: &Font, size: f32) -> ScalerFont {
+    ScalerFont::hinted(
+        font.font.clone(),
+        font.ppem(size).0,
+        HintOptions::interpreter().with_target(RasterTarget::Mono),
+    )
+}
+
+/// Draw one glyph with its origin at column `x` and its baseline above row `baseline`.
+/// `memory` is the hinting work area, on the heap to keep it off the stack.
+#[inline(never)]
+fn draw_glyph(
+    canvas: &mut Canvas,
+    scaler: &ScalerFont,
+    memory: &mut Vec<u8>,
+    id: GlyphId,
+    (x, baseline): (i32, i32),
+    color: u8,
+) {
+    let Some(glyph) = scaler.outline(id) else {
+        return;
+    };
+    memory.clear();
+    memory.resize(glyph.required_memory_size(), 0);
+    let mut outline = Outline::default();
+    let Ok(drawn) = glyph.draw(DrawMemory::Buffer(memory), &mut outline) else {
+        return;
+    };
+    let (width, height) = (canvas.width as i32, canvas.height as i32);
+    let clip = (
+        x.saturating_neg()..width.saturating_sub(x),
+        baseline.saturating_sub(height)..baseline,
+    );
+    outline.fill(drawn.dropout_control.is_enabled(), clip, |gx, gy| {
+        canvas.set((x + gx) as u32, (baseline - 1 - gy) as u32, color);
+    });
 }
 
 /// Draw `text` horizontally centered with its top at `y`
-fn draw_text_centered(
-    canvas: &mut Canvas,
-    font: &FontRef,
-    text: &str,
-    size: f32,
-    y: f32,
-    color: u8,
-) {
+fn draw_text_centered(canvas: &mut Canvas, font: &Font, text: &str, size: f32, y: f32, color: u8) {
     let x = ((canvas.width as f32 - text_width(font, text, size)) / 2.0).max(0.0);
-    // Snap to whole pixels for consistent glyph placement
-    draw_text(canvas, font, text, size, ((x as u32) as f32, y), color);
+    draw_text(canvas, font, text, size, (x, y), color);
 }
 
-/// Largest size from `sizes` that fits `max_width` at `scale`, scaled, with its vertical offset
-fn fit(font: &FontRef, text: &str, max_width: f32, sizes: &[f32], scale: f32) -> (f32, u32) {
-    let scaled = |size: f32, offset: u32| (size * scale, (offset as f32 * scale) as u32);
-    for &size in sizes {
-        if text_width(font, text, size * scale) <= max_width {
-            let offset = match size as u32 {
-                48 => 0,
-                40 => 4,
-                32 => 8,
-                24 => 12,
-                _ => 16,
-            };
-            return scaled(size, offset);
-        }
-    }
-    scaled(sizes.last().copied().unwrap_or(20.0), 16)
+/// Largest size from `sizes` that fits `max_width` at `scale`, scaled, with the vertical offset
+/// that centers it on the largest
+fn fit(font: &Font, text: &str, max_width: f32, sizes: &[f32], scale: f32) -> (f32, u32) {
+    let largest = sizes.first().copied().unwrap_or(20.0);
+    let size = sizes
+        .iter()
+        .copied()
+        .find(|&size| text_width(font, text, size * scale) <= max_width)
+        .unwrap_or(sizes.last().copied().unwrap_or(largest));
+    (size * scale, ((largest - size) / 2.0 * scale) as u32)
 }
 
 /// Render band name, date, and venue below `top`; black on light backgrounds, white on dark.
 /// `scale` is the size of the text and its spacing relative to the full layouts.
 pub fn render_concert_info(
     canvas: &mut Canvas,
-    font: &FontRef,
+    font: &Font,
     info: &ConcertInfo,
     top: u32,
     is_light_bg: bool,
@@ -191,7 +279,14 @@ pub fn render_concert_info(
     );
 
     let date_y = band_y + (band_size * 1.1) as u32;
-    draw_text_centered(canvas, font, info.date, 24.0 * scale, date_y as f32, color);
+    draw_text_centered(
+        canvas,
+        font,
+        info.date,
+        DATE_SIZE * scale,
+        date_y as f32,
+        color,
+    );
 
     let (venue_size, _) = fit(font, info.venue, max_width, VENUE_SIZES, scale);
     draw_text_centered(

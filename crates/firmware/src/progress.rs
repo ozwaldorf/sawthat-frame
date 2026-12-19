@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
 use sawthat_render::PackedImage;
 use sawthat_render::palette::{BLACK, BLUE, GREEN, RED, WHITE};
-use sawthat_render::text::{Canvas, draw_text, font, replace_missing, text_width};
+use sawthat_render::text::{Canvas, ascent, draw_text, font, replace_missing, text_width};
 
 use crate::epd::{HEIGHT, Rect, WIDTH};
 use crate::framebuffer::Framebuffer;
@@ -470,8 +470,6 @@ const CRASH_TITLE: &str = "Uh oh! We've encountered an error";
 const CRASH_SCAN_NOTE: &str = "Scan to submit the crash report";
 /// Gap between the QR code and its notes in portrait
 const CRASH_NOTE_GAP: u32 = 16;
-/// Baseline of a line drawn with `draw_text`, as a fraction of its size below its top
-const BASELINE: f32 = 0.8;
 const CRASH_QR_GAP: u32 = 24;
 /// Most space for the QR code on the crash screen, quiet zone included
 const CRASH_QR_SIDE: u32 = 200;
@@ -538,7 +536,7 @@ pub fn draw_crash(
             }
             let (x, y) = (
                 right - width(restart, CRASH_RESTART_SIZE),
-                sh - CRASH_MARGIN - (CRASH_RESTART_SIZE * BASELINE) as u32,
+                sh - CRASH_MARGIN - ascent(&font, CRASH_RESTART_SIZE) as u32,
             );
             draw_text(
                 &mut canvas,
@@ -585,7 +583,7 @@ pub fn draw_crash(
             // Stacked up from the bottom right corner by baseline
             let (mut baseline, mut notes_top) = (bottom, bottom);
             for (line, size) in lines.iter().rev() {
-                notes_top = baseline - (size * BASELINE) as u32;
+                notes_top = baseline - ascent(&font, *size) as u32;
                 let x = right - width(line, *size);
                 draw_text(
                     &mut canvas,
