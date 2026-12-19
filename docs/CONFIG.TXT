@@ -12,7 +12,7 @@ SAWTHAT_USER_ID=
 REFRESH_MINUTES=15
 
 # Screen orientation: horizontal or vertical (holding KEY switches it and updates this line)
-ORIENTATION=horizontal
+ORIENTATION=vertical
 
 # Message shown on the setup instructions while WIFI_SSID or SAWTHAT_USER_ID is empty (\n breaks the line)
 DEMO_MESSAGE=

@@ -78,7 +78,7 @@ Characters the built-in font lacks are shown as `?`.
 | `WIFI_PASS` | open network | WiFi password |
 | `SAWTHAT_USER_ID` | required | SawThat username (the name in `name.sawthat.band`), user ID or profile URL |
 | `REFRESH_MINUTES` | 15 | Minutes between artwork changes (1-1440) |
-| `ORIENTATION` | horizontal | `horizontal` or `vertical` |
+| `ORIENTATION` | vertical | `horizontal` or `vertical` |
 | `DEMO_MESSAGE` | none | Message on the [demo screen](#demo-screen); `\n` breaks the line, `\\` is a backslash, at most 200 characters |
 
 Put `FONT.TTF` or `FONT.OTF` in the card root to replace the built-in font (IBM Plex Mono Bold);

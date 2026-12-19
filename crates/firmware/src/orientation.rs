@@ -5,9 +5,9 @@
 #[repr(u8)]
 pub enum Orientation {
     /// Horizontal: 400x480 (half) or 800x480 (full)
-    #[default]
     Horizontal = 0,
     /// Vertical: 480x800
+    #[default]
     Vertical = 1,
 }
 
