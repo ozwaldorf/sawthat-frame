@@ -1,6 +1,7 @@
 //! Text rendering onto packed palette-indexed buffers.
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+use alloc::string::String;
 
 use crate::palette::{BLACK, WHITE};
 
@@ -60,6 +61,36 @@ impl Canvas<'_> {
     }
 }
 
+/// Decode a message stored on one line: `\n` is a line break and `\\` a backslash, and any
+/// other backslash is kept. Cut to at most `max` characters.
+pub fn unescape(value: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = match (c, chars.peek()) {
+            ('\\', Some('n')) => Some('\n'),
+            ('\\', Some('\\')) => Some('\\'),
+            _ => None,
+        };
+        if escaped.is_some() {
+            chars.next();
+        }
+        out.push(escaped.unwrap_or(c));
+    }
+    out.chars().take(max).collect()
+}
+
+/// `text` with `?` in place of characters the font has no glyph for; line breaks are kept
+pub fn replace_missing(font: &FontRef, text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' => c,
+            _ if font.glyph_id(c).0 == 0 => '?',
+            _ => c,
+        })
+        .collect()
+}
+
 /// Width of `text` at `size` px
 pub fn text_width(font: &FontRef, text: &str, size: f32) -> f32 {
     let scaled = font.as_scaled(PxScale::from(size));
@@ -117,10 +148,11 @@ fn draw_text_centered(
     draw_text(canvas, font, text, size, ((x as u32) as f32, y), color);
 }
 
-/// Largest size from `sizes` that fits `max_width`, with its vertical offset
-fn fit(font: &FontRef, text: &str, max_width: f32, sizes: &[f32]) -> (f32, u32) {
+/// Largest size from `sizes` that fits `max_width` at `scale`, scaled, with its vertical offset
+fn fit(font: &FontRef, text: &str, max_width: f32, sizes: &[f32], scale: f32) -> (f32, u32) {
+    let scaled = |size: f32, offset: u32| (size * scale, (offset as f32 * scale) as u32);
     for &size in sizes {
-        if text_width(font, text, size) <= max_width {
+        if text_width(font, text, size * scale) <= max_width {
             let offset = match size as u32 {
                 48 => 0,
                 40 => 4,
@@ -128,24 +160,26 @@ fn fit(font: &FontRef, text: &str, max_width: f32, sizes: &[f32]) -> (f32, u32) 
                 24 => 12,
                 _ => 16,
             };
-            return (size, offset);
+            return scaled(size, offset);
         }
     }
-    (sizes.last().copied().unwrap_or(20.0), 16)
+    scaled(sizes.last().copied().unwrap_or(20.0), 16)
 }
 
-/// Render band name, date, and venue below `top`; black on light backgrounds, white on dark
+/// Render band name, date, and venue below `top`; black on light backgrounds, white on dark.
+/// `scale` is the size of the text and its spacing relative to the full layouts.
 pub fn render_concert_info(
     canvas: &mut Canvas,
     font: &FontRef,
     info: &ConcertInfo,
     top: u32,
     is_light_bg: bool,
+    scale: f32,
 ) {
     let color = if is_light_bg { BLACK } else { WHITE };
-    let max_width = canvas.width.saturating_sub(16) as f32;
+    let max_width = canvas.width as f32 - 16.0 * scale;
 
-    let (band_size, band_offset) = fit(font, info.band_name, max_width, BAND_SIZES);
+    let (band_size, band_offset) = fit(font, info.band_name, max_width, BAND_SIZES, scale);
     let band_y = top + band_offset;
     draw_text_centered(
         canvas,
@@ -157,15 +191,42 @@ pub fn render_concert_info(
     );
 
     let date_y = band_y + (band_size * 1.1) as u32;
-    draw_text_centered(canvas, font, info.date, 24.0, date_y as f32, color);
+    draw_text_centered(canvas, font, info.date, 24.0 * scale, date_y as f32, color);
 
-    let (venue_size, _) = fit(font, info.venue, max_width, VENUE_SIZES);
+    let (venue_size, _) = fit(font, info.venue, max_width, VENUE_SIZES, scale);
     draw_text_centered(
         canvas,
         font,
         info.venue,
         venue_size,
-        (date_y + 28) as f32,
+        (date_y + (28.0 * scale) as u32) as f32,
         color,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescape_breaks_and_backslashes() {
+        assert_eq!(unescape("a\\nb", 200), "a\nb");
+        assert_eq!(unescape("a\\\\nb", 200), "a\\nb");
+        assert_eq!(unescape("a\\tb\\", 200), "a\\tb\\");
+        assert_eq!(unescape("", 200), "");
+    }
+
+    #[test]
+    fn unescape_cuts_after_decoding() {
+        assert_eq!(unescape("ab\\ncd", 4), "ab\nc");
+        assert_eq!(unescape("\u{e9}\u{e9}\u{e9}", 2), "\u{e9}\u{e9}");
+        assert_eq!(unescape(&"x".repeat(300), 200).len(), 200);
+    }
+
+    #[test]
+    fn replace_missing_keeps_known_glyphs() {
+        let font = font();
+        assert_eq!(replace_missing(&font, "Hi there!\n2nd"), "Hi there!\n2nd");
+        assert_eq!(replace_missing(&font, "a\u{1f600}\tb"), "a??b");
+    }
 }

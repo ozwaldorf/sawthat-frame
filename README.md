@@ -45,7 +45,8 @@
    - Already the latest: only the settings are written, and the firmware is left alone.
 
    Without settings the SD card is not touched, so a card that is already set up keeps its
-   `CONFIG.TXT`.
+   `CONFIG.TXT`. Without one the frame shows the [demo screen](#demo-screen), for setting it up
+   later or giving it away.
 4. Wait for the first sync.
 
 Settings and the font are written to flash, applied to `CONFIG.TXT` and the SD card the next time
@@ -54,6 +55,18 @@ syncs; after a change of user, the previous user's artwork is removed.
 
 Alternatively, fill in [`docs/CONFIG.TXT`](docs/CONFIG.TXT) on the card, or boot with a blank card
 and edit the generated template over [USB](#usb-drive-mode).
+
+### Demo Screen
+
+A frame with an SD card but no `WIFI_SSID` or `SAWTHAT_USER_ID` shows instructions for setting it
+up from the web installer, beside a few example posters. It does not use WiFi. Connected to a computer it
+stays awake for five minutes after a wake so the installer can reach it; press KEY to wake it
+again. Hold KEY to rotate the screen, or tap BOOT to edit `CONFIG.TXT` in
+[USB drive mode](#usb-drive-mode).
+
+`DEMO_MESSAGE` replaces the title on that screen with a message of your own, for a frame given
+as a gift. It is shown as large as fits above the steps and cut with an ellipsis beyond that.
+Characters the built-in font lacks are shown as `?`.
 
 ## Configuration
 
@@ -66,17 +79,19 @@ and edit the generated template over [USB](#usb-drive-mode).
 | `SAWTHAT_USER_ID` | required | SawThat username (the name in `name.sawthat.band`), user ID or profile URL |
 | `REFRESH_MINUTES` | 15 | Minutes between artwork changes (1-1440) |
 | `ORIENTATION` | horizontal | `horizontal` or `vertical` |
+| `DEMO_MESSAGE` | none | Message on the [demo screen](#demo-screen); `\n` breaks the line, `\\` is a backslash, at most 200 characters |
 
 Put `FONT.TTF` or `FONT.OTF` in the card root to replace the built-in font (IBM Plex Mono Bold);
 changing it re-renders all artwork.
 
-A missing or invalid config, or a failed WiFi connection, shows a setup screen with the problem.
-WiFi failures retry every `REFRESH_MINUTES`.
+An invalid config, an unusable SD card or a failed WiFi connection shows a setup screen with the
+problem; a config without WiFi or a user shows the [demo screen](#demo-screen). WiFi failures
+retry every `REFRESH_MINUTES`.
 
 ### USB Drive Mode
 
 Connected to a computer, the frame exposes the whole SD card as a USB drive from the setup
-screen, or at any time by pressing BOOT. Eject it when done and the frame restarts with the new
+screen, or at any time by pressing BOOT (also on the demo screen). Eject it when done and the frame restarts with the new
 config. The serial console is unavailable while the drive is shown.
 
 ## Controls
@@ -142,7 +157,10 @@ stateDiagram-v2
         LoadConfig --> LoadList: Load concert list for orientation
     }
 
-    Boot --> Setup: Missing or invalid config
+    Boot --> Setup: Invalid config
+    Boot --> Demo: No WiFi or user set
+    Demo --> UsbDrive: BOOT tap, computer connected
+    Demo --> Wake: Sleep until button or USB plug
     Setup --> UsbDrive: Computer connected
     UsbDrive --> PowerOn: Eject, unplug, or button
     Setup --> Wake: Sleep until button, USB plug,\nor retry timer (WiFi failure)
@@ -221,6 +239,21 @@ The same pipeline can be run on a host to preview output:
 ```bash
 cd crates/render
 cargo run --release --example render -- cover.jpg "Band" 27-07-2012 "Venue" out
+```
+
+The `screens` example builds the firmware's screen drawing for the host and writes the demo
+screen as `out_demo_horiz.png` and `out_demo_vert.png`:
+
+```bash
+cargo run --release --example screens -- out
+```
+
+The posters on the demo screen are rendered like the artwork, at a third of its size, and
+bundled with the firmware. To regenerate them, put the album cover of each
+concert in a directory as `santana_2012.jpg` and so on (the names are in the example), then:
+
+```bash
+cargo run --release --example posters -- <covers> ../firmware/assets/posters
 ```
 
 

@@ -24,7 +24,7 @@ use embassy_net::{
 use embassy_sync::{
     blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
 };
-use embassy_time::{Delay, Duration, Timer, with_timeout};
+use embassy_time::{Delay, Duration, Instant, Timer, with_timeout};
 use embedded_hal::delay::DelayNs;
 use embedded_hal::spi::SpiDevice;
 use embedded_hal_bus::spi::ExclusiveDevice;
@@ -104,6 +104,11 @@ const HOLD_THRESHOLD_MS: u32 = 500;
 const BUTTON_POLL_MS: u64 = 50;
 /// How long the completed sync dialog stays on screen before it is erased
 const DIALOG_HOLD_MS: u64 = 1000;
+/// How long the demo screen keeps the frame awake while a computer is connected, so the web
+/// installer can reach it over USB serial
+const DEMO_AWAKE: Duration = Duration::from_secs(300);
+/// Identifies the demo screen in `message_hash`, before its message
+const DEMO_SCREEN: &str = "demo\n";
 /// AXP2101 PMIC I2C address and fuel gauge percentage register
 const AXP2101_ADDR: u8 = 0x34;
 const BAT_PERCENT_REG: u8 = 0xA4;
@@ -606,10 +611,11 @@ async fn main(spawner: Spawner) -> ! {
         (valid, orient)
     };
 
-    // A KEY press on the setup screen only retries, so it is not read as a tap or hold
+    // A KEY press on the setup screen only retries, so it is not read as a tap or hold. The demo
+    // screen keeps its sleep state, and rotates on a hold.
     let setup_pending = unsafe { core::ptr::replace(&raw mut SETUP_PENDING, false) };
 
-    if button_wake && !setup_pending {
+    if button_wake && (!setup_pending || resuming) {
         // Button caused wake - poll every 50ms to detect hold vs tap
         let mut hold_time_ms: u32 = 0;
 
@@ -960,6 +966,78 @@ async fn main(spawner: Spawner) -> ! {
         }};
     }
 
+    // Show the demo screen for a frame that is not set up, unless it is already shown. With a
+    // computer connected, stay awake for a while so the web installer can reach the frame;
+    // meanwhile a KEY hold rotates the screen and a BOOT tap shows the card as a USB drive
+    // (rebooting afterwards). Then sleep until KEY, BOOT, or USB. `$message` replaces the title.
+    macro_rules! enter_demo {
+        ($message:expr) => {{
+            info!("Not set up, showing the demo screen");
+            let message: Option<&str> = $message;
+            let screen = alloc::format!("{DEMO_SCREEN}{}", message.unwrap_or_default());
+            let awake_until = Instant::now() + DEMO_AWAKE;
+            let mut draw =
+                !(setup_pending && unsafe { SETUP_SHOWN } == message_hash(&screen, orientation));
+            let mut drive = boot_wake && !update_requested;
+            let (mut panel_busy, mut panel_asleep) = (false, false);
+            start_button_monitor();
+            loop {
+                if draw && !epd.is_busy() {
+                    draw = false;
+                    if core::mem::take(&mut panel_asleep) {
+                        epd.wake_up(&mut delay).ok();
+                    }
+                    progress::draw_demo(&mut framebuffer, orientation, message);
+                    match epd.display_start(framebuffer.as_slice(), &mut delay) {
+                        Ok(()) => {
+                            unsafe { SETUP_SHOWN = message_hash(&screen, orientation) };
+                            ota::confirm(&mut flash);
+                            panel_busy = true;
+                        }
+                        Err(e) => info!("Demo screen refresh failed: {:?}", e),
+                    }
+                }
+                if panel_busy && !epd.is_busy() {
+                    epd.sleep(&mut delay).ok();
+                    (panel_busy, panel_asleep) = (false, true);
+                }
+
+                settle_presses().await;
+                if BUTTON_STATE.swap(BUTTON_POLLING, Ordering::Relaxed) == BUTTON_FLIP {
+                    orientation = orientation.toggle();
+                    if let Some(cache) = sd_cache.as_mut() {
+                        save_orientation(cache, orientation);
+                    }
+                    info!("KEY held, orientation: {:?}", orientation);
+                    draw = true;
+                }
+                BOOT_HELD.store(false, Ordering::Relaxed);
+                drive |= BOOT_PRESSED.swap(false, Ordering::Relaxed);
+
+                // Takes up to a second without a computer
+                let host = usb_host_connected().await;
+                if draw || epd.is_busy() {
+                    continue;
+                }
+                if core::mem::take(&mut drive) && host {
+                    info!("BOOT pressed with a computer connected");
+                    // The drive mode box covers the screen, so it is drawn again afterwards
+                    unsafe { SETUP_SHOWN = 0 };
+                    if core::mem::take(&mut panel_asleep) {
+                        epd.wake_up(&mut delay).ok();
+                    }
+                    drive_mode_with_notice!();
+                }
+                if !host || Instant::now() >= awake_until {
+                    break;
+                }
+                Timer::after(Duration::from_millis(DISPLAY_BUSY_POLL_MS)).await;
+            }
+            power_down_panel!();
+            sleep_on_demo(&mut i2c, orientation)
+        }};
+    }
+
     // Show the report of a crash in the previous boot, then stay off until KEY. The report is
     // cleared only once shown, so a crash while showing it shuts down instead of looping.
     if let Some(report) = crash::pending() {
@@ -1005,6 +1083,17 @@ async fn main(spawner: Spawner) -> ! {
 
     let mut config = match config {
         Ok(config) => config,
+        // Not set up yet: instructions rather than an error
+        Err(ConfigError::MissingKey(_)) => {
+            let message = sd_cache
+                .as_mut()
+                .and_then(|c| {
+                    c.read_root_file(config::CONFIG_FILE, config::MAX_CONFIG)
+                        .ok()
+                })
+                .and_then(|data| config::demo_message(&data));
+            enter_demo!(message.as_deref())
+        }
         Err(e) => enter_setup!(e, None),
     };
     info!("Refresh interval: {} minutes", config.refresh_minutes);
@@ -2385,6 +2474,19 @@ fn boot_fresh_next() {
         (*state).invalidate();
         SETUP_PENDING = true;
     }
+}
+
+/// Deep sleep on the demo screen until KEY, BOOT, or a USB plug, then boot like a power-on. The
+/// sleep state stays valid to keep the orientation, so a KEY hold at the wake can rotate it.
+fn sleep_on_demo(i2c: &mut I2c<'_, esp_hal::Blocking>, orientation: Orientation) -> ! {
+    unsafe {
+        let state = &raw mut SLEEP_STATE;
+        (*state).save(0, 0, 0, orientation, 0, [0, 0], &ConcertList::new());
+        SETUP_PENDING = true;
+    }
+    arm_charger_irq(i2c);
+    info!("Entering deep sleep until KEY, BOOT, or USB...");
+    deep_sleep(None)
 }
 
 /// Deep sleep on the setup screen until KEY, a USB plug, or `retry_secs` (if any), then boot

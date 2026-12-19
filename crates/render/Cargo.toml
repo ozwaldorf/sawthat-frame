@@ -13,3 +13,8 @@ zune-jpeg  = { version = "0.5", default-features = false }
 
 [dev-dependencies]
 png = "0.18"
+
+# For the screens example, which builds the firmware's screen drawing for the host
+embedded-graphics-core = "0.4"
+embedded-hal           = "1.0"
+qrcodegen-no-heap      = "1.8"

@@ -10,6 +10,7 @@
 //! | `SAWTHAT_USER_ID` | yes      | SawThat user ID, or a username to look it up from    |
 //! | `REFRESH_MINUTES` | no       | Minutes between artwork changes (default 15)         |
 //! | `ORIENTATION`     | no       | `horizontal` or `vertical`; holding KEY rewrites it   |
+//! | `DEMO_MESSAGE`    | no       | Message on the demo screen of a frame not yet set up |
 
 use alloc::string::{String, ToString};
 use core::fmt::Write;
@@ -29,6 +30,12 @@ pub const USER_ID_KEY: &str = "SAWTHAT_USER_ID";
 
 /// Key of the screen orientation, rewritten when KEY is held
 pub const ORIENTATION_KEY: &str = "ORIENTATION";
+
+/// Key of the demo screen message, read by `demo_message`
+pub const DEMO_MESSAGE_KEY: &str = "DEMO_MESSAGE";
+
+/// Most characters of a demo screen message; the rest is dropped
+const MAX_DEMO_MESSAGE: usize = 200;
 
 /// Largest accepted config file
 pub const MAX_CONFIG: usize = 4096;
@@ -168,6 +175,7 @@ pub fn parse(data: &[u8]) -> Result<Config, ConfigError> {
             "SAWTHAT_USER_ID" => &mut user_id,
             "REFRESH_MINUTES" => &mut refresh,
             ORIENTATION_KEY => &mut orientation,
+            DEMO_MESSAGE_KEY => continue,
             _ => return Err(ConfigError::BadLine(n + 1)),
         };
         *slot = Some(value);
@@ -219,6 +227,21 @@ pub fn parse(data: &[u8]) -> Result<Config, ConfigError> {
         refresh_minutes,
         orientation,
     })
+}
+
+/// The demo screen message in `CONFIG.TXT` contents, if one is set. Read apart from `parse`, as
+/// the demo screen is shown for a config that lacks required keys. The value is one line, with
+/// `\n` for a line break and `\\` for a backslash.
+pub fn demo_message(data: &[u8]) -> Option<String> {
+    let text = core::str::from_utf8(data).ok()?;
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .rfind(|(key, _)| key.trim().eq_ignore_ascii_case(DEMO_MESSAGE_KEY))
+        .map(|(_, value)| sawthat_render::text::unescape(value.trim(), MAX_DEMO_MESSAGE))
+        .filter(|message| !message.trim().is_empty())
 }
 
 /// Whether `value` is a UUID, the form of a SawThat user ID

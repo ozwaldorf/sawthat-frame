@@ -1,6 +1,7 @@
 //! Sync progress dialogs: a small box in the top-left screen corner, or a larger centered
-//! welcome box with usage instructions for a first sync, a setup box for a missing or
-//! invalid configuration, and an update notice in the top-right corner.
+//! welcome box with usage instructions for a first sync, a setup box for an invalid
+//! configuration, a demo screen for a frame that is not set up, and an update notice in the
+//! top-right corner.
 //!
 //! The dialog ("Syncing N concerts..." and a progress bar) is drawn once, either as part of a
 //! full refresh or as its own partial refresh. Later updates only refresh the newly filled
@@ -14,8 +15,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
+use sawthat_render::PackedImage;
 use sawthat_render::palette::{BLACK, BLUE, GREEN, RED, WHITE};
-use sawthat_render::text::{Canvas, draw_text, font, text_width};
+use sawthat_render::text::{Canvas, draw_text, font, replace_missing, text_width};
 
 use crate::epd::{HEIGHT, Rect, WIDTH};
 use crate::framebuffer::Framebuffer;
@@ -241,6 +243,222 @@ pub fn draw_installed(framebuffer: &mut Framebuffer, orientation: Orientation, v
     );
 }
 
+/// Web installer address on the demo screen
+const SITE_ADDRESS: &str = "https://ozwaldorf.github.io/sawthat-frame/";
+/// Demo screen title, introduction, numbered steps, and closing note. The address follows the
+/// step ending in a colon.
+const DEMO_TITLE: &str = "Welcome to SawThat Frame";
+const DEMO_INTRO: &str = "Album art for the concerts you have been to.";
+const DEMO_STEPS: [&str; 5] = [
+    "Make an account at https://sawthat.band/ and start adding your concerts.",
+    "On a computer, open in Chrome or Edge:",
+    "Connect the frame with USB-C and press KEY.",
+    "Enter WiFi and username, then press Connect.",
+    "Enjoy, concerts and updates are automatic.",
+];
+const DEMO_NOTE: &str = "Hold KEY to rotate this screen.";
+/// Demo screen margin, text sizes, and the gap between its posters
+const DEMO_MARGIN: u32 = 32;
+const DEMO_TEXT_SIZE: f32 = 18.0;
+const DEMO_NOTE_SIZE: f32 = 14.0;
+const DEMO_POSTER_GAP: u32 = 5;
+/// Sizes tried for a message on the demo screen, largest first
+const DEMO_MESSAGE_SIZES: [f32; 6] = [28.0, 24.0, 20.0, 18.0, 16.0, 14.0];
+/// Example posters on the demo screen in the stored image format, all of one size (written by
+/// the `posters` example of the render crate)
+const DEMO_POSTERS: [&[u8]; 6] = [
+    include_bytes!("../assets/posters/SANTANA_2012.IMG"),
+    include_bytes!("../assets/posters/PRIMUS_2014.IMG"),
+    include_bytes!("../assets/posters/BILLY_STRINGS_2017.IMG"),
+    include_bytes!("../assets/posters/KORN_2022.IMG"),
+    include_bytes!("../assets/posters/ATMOSPHERE_2025.IMG"),
+    include_bytes!("../assets/posters/PHISH_2025.IMG"),
+];
+
+/// Fill the screen with instructions for setting the frame up from the web installer, and a
+/// grid of example posters: two rows of two beside the text in landscape, a row of three above
+/// and below it in portrait.
+/// A `message` replaces the title and introduction, at the largest size that fits above the
+/// steps; one too long for the smallest size is cut, ending in an ellipsis.
+pub fn draw_demo(framebuffer: &mut Framebuffer, orientation: Orientation, message: Option<&str>) {
+    let font = font();
+    let (sw, sh) = screen_size(orientation);
+    let mut data = vec![(WHITE << 4) | WHITE; Canvas::len(sw, sh)];
+    let mut canvas = Canvas {
+        data: &mut data,
+        width: sw,
+        height: sh,
+    };
+
+    let (stored, cols, rows) = match orientation {
+        Orientation::Horizontal => (DEMO_POSTERS, 2, 2),
+        Orientation::Vertical => (DEMO_POSTERS, 3, 2),
+    };
+    let posters: Vec<PackedImage> = stored
+        .iter()
+        .filter_map(|bytes| PackedImage::parse(bytes))
+        .collect();
+    let (poster_w, poster_h) = posters.first().map_or((0, 0), |p| (p.width, p.height));
+    let grid_w = cols * (poster_w + DEMO_POSTER_GAP) - DEMO_POSTER_GAP;
+    let grid_h = rows * (poster_h + DEMO_POSTER_GAP) - DEMO_POSTER_GAP;
+    let text_w = match orientation {
+        Orientation::Horizontal => sw - 2 * DEMO_MARGIN - grid_w - 2 * SECTION_GAP,
+        Orientation::Vertical => sw - 2 * DEMO_MARGIN,
+    };
+
+    // Lines as text, size, color, and gap above. The font is monospaced, so lines wrap at a
+    // fixed character count; steps continue under their text, not their number.
+    let chars_at = |size| (text_w as f32 / text_width(&font, "M", size)) as usize;
+    let chars = chars_at(DEMO_TEXT_SIZE);
+    let mut lines = Vec::new();
+    for (n, step) in DEMO_STEPS.iter().enumerate() {
+        let mut gap = SECTION_GAP / 2;
+        for (i, line) in wrap_even(step, chars - 3).into_iter().enumerate() {
+            let text = if i == 0 {
+                format!("{}. {line}", n + 1)
+            } else {
+                format!("   {line}")
+            };
+            lines.push((text, DEMO_TEXT_SIZE, BLACK, core::mem::take(&mut gap)));
+        }
+        if step.ends_with(':') {
+            lines.push((format!("   {SITE_ADDRESS}"), DEMO_TEXT_SIZE, BLUE, 0));
+        }
+    }
+    lines.push((String::from(DEMO_NOTE), DEMO_NOTE_SIZE, BLACK, SECTION_GAP));
+    let height = |lines: &[(String, f32, u8, u32)]| -> u32 {
+        lines
+            .iter()
+            .map(|(_, size, _, gap)| gap + line_h(*size))
+            .sum()
+    };
+
+    // Above the steps: the title and introduction, or the message in the height they leave
+    let mut head = Vec::new();
+    match message {
+        None => {
+            head.push((String::from(DEMO_TITLE), TITLE_SIZE, BLACK, 0));
+            let mut gap = SECTION_GAP / 2;
+            for line in wrap_even(DEMO_INTRO, chars) {
+                head.push((line, DEMO_TEXT_SIZE, BLACK, core::mem::take(&mut gap)));
+            }
+        }
+        Some(message) => {
+            // A wider gap sets the message apart from the steps
+            lines[0].3 = SECTION_GAP;
+            let room = match orientation {
+                Orientation::Horizontal => sh - 2 * DEMO_MARGIN,
+                Orientation::Vertical => sh - 2 * DEMO_MARGIN - 4 * SECTION_GAP - rows * poster_h,
+            }
+            .saturating_sub(height(&lines));
+            let message = replace_missing(&font, message);
+            let wrapped = |size| -> Vec<String> {
+                message
+                    .split('\n')
+                    .flat_map(|line| wrap_even(line.trim_end(), chars_at(size)))
+                    .collect()
+            };
+            let fits = |size: &f32| wrapped(*size).len() as u32 * line_h(*size) <= room;
+            let smallest = DEMO_MESSAGE_SIZES[DEMO_MESSAGE_SIZES.len() - 1];
+            let size = DEMO_MESSAGE_SIZES
+                .into_iter()
+                .find(fits)
+                .unwrap_or(smallest);
+            let mut shown = wrapped(size);
+            let most = ((room / line_h(size)) as usize).max(1);
+            if shown.len() > most {
+                shown.truncate(most);
+                let last = &mut shown[most - 1];
+                *last = last
+                    .chars()
+                    .take(chars_at(size).saturating_sub(3))
+                    .collect();
+                last.push_str("...");
+            }
+            head.extend(shown.into_iter().map(|line| (line, size, BLACK, 0)));
+        }
+    }
+    head.append(&mut lines);
+    let lines = head;
+    let text_h = height(&lines);
+
+    // Centered on the screen: the text beside the grid in landscape, and between its two rows
+    // in portrait. `row_step` is the distance from one row of posters to the next.
+    let (text_top, grid_x, grid_y, row_step) = match orientation {
+        Orientation::Horizontal => (
+            sh.saturating_sub(text_h) / 2,
+            sw - DEMO_MARGIN - grid_w,
+            sh.saturating_sub(grid_h) / 2,
+            poster_h + DEMO_POSTER_GAP,
+        ),
+        Orientation::Vertical => {
+            let between = text_h + 4 * SECTION_GAP;
+            let top = sh.saturating_sub(rows * poster_h + between) / 2;
+            (
+                top + poster_h + 2 * SECTION_GAP,
+                (sw - grid_w) / 2,
+                top,
+                poster_h + between,
+            )
+        }
+    };
+    let mut y = text_top;
+    for (text, size, color, gap) in &lines {
+        y += gap;
+        draw_text(
+            &mut canvas,
+            &font,
+            text,
+            *size,
+            (DEMO_MARGIN as f32, y as f32),
+            *color,
+        );
+        // A link within a line is drawn over in blue
+        if let Some(at) = text.find("https://") {
+            draw_text(
+                &mut canvas,
+                &font,
+                text[at..].split(' ').next().unwrap_or_default(),
+                *size,
+                (
+                    DEMO_MARGIN as f32 + text_width(&font, &text[..at], *size),
+                    y as f32,
+                ),
+                BLUE,
+            );
+        }
+        y += line_h(*size);
+    }
+    for (i, poster) in posters.iter().take((cols * rows) as usize).enumerate() {
+        let (col, row) = (i as u32 % cols, i as u32 / cols);
+        let (px, py) = (
+            grid_x + col * (poster_w + DEMO_POSTER_GAP),
+            grid_y + row * row_step,
+        );
+        for y in 0..poster.height {
+            for x in 0..poster.width {
+                canvas.set(px + x, py + y, poster.get(x, y));
+            }
+        }
+    }
+    blit(framebuffer, orientation, &canvas, (0, 0));
+}
+
+/// Copy a canvas to the framebuffer, with its top-left corner at the screen coordinate `origin`
+fn blit(
+    framebuffer: &mut Framebuffer,
+    orientation: Orientation,
+    canvas: &Canvas,
+    origin: (u32, u32),
+) {
+    for y in 0..canvas.height {
+        for x in 0..canvas.width {
+            let (fx, fy) = to_framebuffer(orientation, origin.0 + x, origin.1 + y);
+            framebuffer.set_pixel_indexed(fx, fy, canvas.get(x, y));
+        }
+    }
+}
+
 /// Crash screen margin, text sizes, and gap between the text and the QR code
 const CRASH_MARGIN: u32 = 32;
 const CRASH_FACE_SIZE: f32 = 96.0;
@@ -426,12 +644,7 @@ pub fn draw_crash(
         y = top + line_h(*size);
     }
 
-    for y in 0..sh {
-        for x in 0..sw {
-            let (fx, fy) = to_framebuffer(orientation, x, y);
-            framebuffer.set_pixel_indexed(fx, fy, canvas.get(x, y));
-        }
-    }
+    blit(framebuffer, orientation, &canvas, (0, 0));
 }
 
 /// The first of `texts` whose QR code fits a `side` square with modules large enough to scan,
@@ -520,6 +733,16 @@ fn wrap(text: &str, max_chars: usize) -> Vec<String> {
     lines
 }
 
+/// Like `wrap`, with the lines as even in length as the same number of lines allows, so that
+/// no line ends up as a word or two
+fn wrap_even(text: &str, max_chars: usize) -> Vec<String> {
+    let lines = wrap(text, max_chars);
+    (1..max_chars)
+        .map(|chars| wrap(text, chars))
+        .find(|even| even.len() == lines.len())
+        .unwrap_or(lines)
+}
+
 /// Draw a box with a title, an optional red line, and notes, returning its framebuffer region
 fn draw_notice(
     framebuffer: &mut Framebuffer,
@@ -580,12 +803,7 @@ fn draw_notice(
         Anchor::Center => (sw.saturating_sub(box_w) / 2, sh.saturating_sub(box_h) / 2),
         Anchor::TopRight => (sw.saturating_sub(box_w + MARGIN), MARGIN),
     };
-    for y in 0..box_h {
-        for x in 0..box_w {
-            let (fx, fy) = to_framebuffer(orientation, origin.0 + x, origin.1 + y);
-            framebuffer.set_pixel_indexed(fx, fy, canvas.get(x, y));
-        }
-    }
+    blit(framebuffer, orientation, &canvas, origin);
     framebuffer_rect(orientation, origin.0, origin.1, box_w, box_h)
 }
 

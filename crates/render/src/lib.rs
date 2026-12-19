@@ -103,7 +103,21 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Vec<u8> {
-        let image_height = height - TEXT_AREA_HEIGHT;
+        self.render_scaled(src, color, info, width, height, 1.0)
+    }
+
+    /// Like [`Self::render`], with the text and the area for it at `scale` times their size,
+    /// for a miniature of a layout
+    pub fn render_scaled(
+        &self,
+        src: &RgbImage,
+        color: &PrimaryColor,
+        info: &ConcertInfo,
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Vec<u8> {
+        let image_height = height - (TEXT_AREA_HEIGHT as f32 * scale) as u32;
         let mut img = resize::resize_cover(src, width, image_height);
         self.adjuster.apply_rgb(&mut img.data);
 
@@ -118,7 +132,14 @@ impl Renderer {
 
         dither::compose_and_dither(&img, color.rgb, &mut canvas, &self.palette);
         drop(img);
-        text::render_concert_info(&mut canvas, &self.font, info, image_height, color.is_light);
+        text::render_concert_info(
+            &mut canvas,
+            &self.font,
+            info,
+            image_height,
+            color.is_light,
+            scale,
+        );
         out
     }
 }

@@ -30,12 +30,13 @@ const FONT_MAGIC: [u8; 16] = *b"SAWTHAT-FONT-001";
 const FONT_HEADER: usize = FONT_MAGIC.len() + 12;
 
 /// Config keys the installer may set
-const KEYS: [&str; 5] = [
+const KEYS: [&str; 6] = [
     "WIFI_SSID",
     "WIFI_PASS",
     "SAWTHAT_USER_ID",
     "REFRESH_MINUTES",
     "ORIENTATION",
+    "DEMO_MESSAGE",
 ];
 
 /// Font file names the installer may write
