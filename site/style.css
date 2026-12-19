@@ -50,6 +50,13 @@ html {
   text-size-adjust: 100%;
 }
 
+/* Anchor jumps glide to their section */
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
 body {
   margin: 0;
   background: var(--bg);
