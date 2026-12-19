@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#161616">
   <title>SawThat Frame</title>
   <meta name="description" content="E-paper frame showing album art for the concerts you have been to, from sawthat.band. Install the firmware from your browser.">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
@@ -101,7 +102,7 @@
               <li>The <a href="https://www.waveshare.com/esp32-s3-photopainter.htm">Waveshare ESP32-S3-PhotoPainter</a></li>
               <li>An SD card up to 32 GB (4 GB recommended)</li>
               <li>A USB-C data cable</li>
-              <li>A Chromium-based web browser</li>
+              <li>Chrome or Edge on a computer, or Chrome on an Android phone</li>
             </ul>
           </div>
         </li>
@@ -116,7 +117,7 @@
           <span class="step-num">03</span>
           <div>
             <h3>Connect the frame</h3>
-            <p>Insert the SD card and plug the frame into this computer over USB-C.</p>
+            <p>Insert the SD card and plug the frame into this device over USB-C.</p>
           </div>
         </li>
         <li class="card">
@@ -135,16 +136,16 @@
                   <p class="muted">Written to <code>CONFIG.TXT</code> on the SD card when the frame first starts.</p>
                   <label class="field">
                     <span>WiFi Network</span>
-                    <input id="setting-ssid" autocomplete="off" spellcheck="false">
+                    <input id="setting-ssid" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
                   </label>
                   <label class="field">
                     <span>WiFi Password <small>leave empty for an open network</small></span>
                     <!-- Text masked with CSS, so browsers do not offer to save it as a password -->
-                    <input id="setting-pass" class="masked" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore>
+                    <input id="setting-pass" class="masked" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore>
                   </label>
                   <label class="field wide">
                     <span>SawThat Username <small>the name in <em>name</em>.sawthat.band, or your user ID</small></span>
-                    <input id="setting-user" autocomplete="off" spellcheck="false">
+                    <input id="setting-user" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
                   </label>
                   <label class="field wide">
                     <span>Artwork Font <small>optional, TTF or OTF up to 4 MB</small></span>
@@ -173,7 +174,7 @@
                 <pre id="install-log-text"></pre>
               </div>
             </form>
-            <p class="callout" id="install-unsupported" hidden>This browser cannot flash devices. Open this page in a Chromium-based web browser, such as Chrome or Edge.</p>
+            <p class="callout" id="install-unsupported" hidden>This browser cannot reach the frame over USB. Open this page in Chrome or Edge on a computer, or in Chrome on an Android phone. No browser on an iPhone or iPad can.</p>
             <p class="callout" id="install-insecure" hidden>Flashing needs a secure connection. Open this page over https.</p>
           </div>
         </li>
@@ -334,12 +335,27 @@
       return sector;
     }
 
-    if (!("serial" in navigator)) {
-      $("installer").hidden = true;
-      $("install-unsupported").hidden = false;
-    } else if (!window.isSecureContext) {
+    // Serial ports over WebUSB, for Chrome on Android without Web Serial
+    const SERIAL_POLYFILL = "https://cdn.jsdelivr.net/npm/web-serial-polyfill@1.0.15/dist/serial.js";
+
+    // The browser's serial ports, the same over WebUSB, or null with neither
+    const serial =
+      "serial" in navigator
+        ? navigator.serial
+        : "usb" in navigator
+          ? await import(SERIAL_POLYFILL).then(
+              (polyfill) => polyfill.serial,
+              () => null,
+            )
+          : null;
+
+    // Insecure pages have neither API, so that is checked first
+    if (!window.isSecureContext) {
       $("installer").hidden = true;
       $("install-insecure").hidden = false;
+    } else if (!serial) {
+      $("installer").hidden = true;
+      $("install-unsupported").hidden = false;
     }
 
     // Shows a step of the install. `percent` null shows a moving bar for steps without progress.
@@ -558,7 +574,7 @@
 
     // The frame's serial port once it is back, opened, or null if it is not yet
     async function openFrame(info) {
-      const port = (await navigator.serial.getPorts()).find((candidate) => {
+      const port = (await serial.getPorts()).find((candidate) => {
         const id = candidate.getInfo();
         return id.usbVendorId === info.usbVendorId && id.usbProductId === info.usbProductId;
       });
@@ -584,7 +600,7 @@
       const settingsData = keepSettings.checked ? null : settingsSector();
       let port;
       try {
-        port = await navigator.serial.requestPort();
+        port = await serial.requestPort();
       } catch {
         return; // No port chosen
       }
