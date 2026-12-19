@@ -35,9 +35,22 @@
 ## Installation
 
 1. Insert a FAT32 SD card (cards up to 32GB usually are).
-2. Flash the frame from <https://ozwaldorf.github.io/sawthat-frame/> in Chrome or Edge,
-   optionally with your WiFi, SawThat user and a font.
-3. Wait for the first sync.
+2. Plug the frame into a computer over USB-C and open <https://ozwaldorf.github.io/sawthat-frame/>
+   in Chrome or Edge. If the frame's serial port is not listed, press KEY to wake the frame; it
+   has no reset button.
+3. Optionally enter your WiFi, SawThat user and a font, then press Connect. The page reads the
+   firmware version the frame starts:
+   - Missing, out of date or not this firmware: the frame is erased and the latest firmware is
+     written, with the settings if any were entered.
+   - Already the latest: only the settings are written, and the firmware is left alone.
+
+   Without settings the SD card is not touched, so a card that is already set up keeps its
+   `CONFIG.TXT`.
+4. Wait for the first sync.
+
+Settings and the font are written to flash, applied to `CONFIG.TXT` and the SD card the next time
+the frame starts, then erased from flash. Other keys in `CONFIG.TXT` are kept. The frame then
+syncs; after a change of user, the previous user's artwork is removed.
 
 Alternatively, fill in [`docs/CONFIG.TXT`](docs/CONFIG.TXT) on the card, or boot with a blank card
 and edit the generated template over [USB](#usb-drive-mode).

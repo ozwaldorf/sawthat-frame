@@ -123,17 +123,11 @@
         <li class="card">
           <span class="step-num">04</span>
           <div>
-            <div class="step-head">
-              <h3>Flash the firmware</h3>
-              <label class="check" id="install-keep">
-                <input type="checkbox" id="install-keep-settings">
-                This frame is already set up, keep its settings
-              </label>
-            </div>
+            <h3>Install or update</h3>
             <form class="installer" id="installer" novalidate>
               <div class="install-form" id="install-form">
                 <fieldset class="settings" id="install-settings">
-                  <p class="muted">Written to <code>CONFIG.TXT</code> on the SD card when the frame first starts.</p>
+                  <p class="muted">Optional. Written to <code>CONFIG.TXT</code> on the SD card when the frame next starts.</p>
                   <label class="field">
                     <span>WiFi Network</span>
                     <input id="setting-ssid" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
@@ -153,8 +147,8 @@
                   </label>
                 </fieldset>
                 <div class="install-actions">
-                  <p>Choose the frame's serial port when asked, usually <em>USB JTAG/serial debug unit</em>. If it doesn't show up, you may need to press a button on the frame.</p>
-                  <button class="button primary large" id="install-button" type="submit">Connect and install</button>
+                  <p>Choose the frame's serial port when asked, usually <em>USB JTAG/serial debug unit</em>. If it isn't listed, press <kbd>KEY</kbd> on the frame to wake it.</p>
+                  <button class="button primary large" id="install-button" type="submit">Connect</button>
                 </div>
               </div>
               <div class="install-status" id="install-status" role="status" aria-live="polite" hidden>
@@ -239,7 +233,6 @@
     const logState = $("install-log-state");
     const stopLog = $("install-log-stop");
     const settings = $("install-settings");
-    const keepSettings = $("install-keep-settings");
     const ssid = $("setting-ssid");
     const pass = $("setting-pass");
     const user = $("setting-user");
@@ -247,21 +240,29 @@
 
     const form = $("install-form");
 
-    keepSettings.addEventListener("change", () => {
-      settings.hidden = keepSettings.checked;
-    });
-
-    // Settings the firmware applies to CONFIG.TXT on its first start (see installer.rs), in the
+    // Settings the firmware applies to CONFIG.TXT when it starts (see installer.rs), in the
     // settings partition (see partitions.csv)
     const SETTINGS_OFFSET = 0x810000;
     const SETTINGS_MAGIC = "SAWTHAT-CONFIG-1";
     const SECTOR = 4096;
 
-    // Font copied to the SD card when the frame first starts (see installer.rs), in the font
+    // Font copied to the SD card when the frame starts (see installer.rs), in the font
     // partition (see partitions.csv)
     const FONT_OFFSET = 0x820000;
     const FONT_MAGIC = "SAWTHAT-FONT-001";
     const MAX_FONT = 4 * 1024 * 1024;
+
+    // Where the frame's flash holds its partition table, and the most it takes
+    const TABLE_OFFSET = 0x8000;
+    const TABLE_SIZE = 0xc00;
+
+    // The app descriptor in a firmware image, after the image and segment headers: a magic, then
+    // at these offsets the version and the project name, 32 bytes each
+    const DESC_OFFSET = 0x20;
+    const DESC_MAGIC = 0xabcd5432;
+    const DESC_VERSION = 16;
+    const DESC_PROJECT = 48;
+    const PROJECT = "sawthat-frame-firmware";
 
     // The font area for the chosen file: magic, extension, length and FNV-1a hash (little
     // endian), then the font, or null without a file. Invalid files mark the field instead.
@@ -301,6 +302,9 @@
       return area;
     }
 
+    // Whether any setting is entered; with none, the frame's own are left as they are
+    const hasSettings = () => [ssid, pass, user].some((field) => field.value.trim());
+
     // Checks the fields like the firmware does, marking the first invalid one
     function validSettings() {
       const bytes = (text) => new TextEncoder().encode(text).length;
@@ -335,6 +339,71 @@
       return sector;
     }
 
+    // Text from a field padded with zero bytes
+    const text = (bytes) => new TextDecoder().decode(bytes).replace(/\0.*$/s, "");
+
+    // The partitions by label in a partition table: 32-byte entries of the magic AA 50, type,
+    // subtype, offset and size (little endian), a 16-byte label and flags
+    function partitions(table) {
+      const found = new Map();
+      const view = new DataView(table.buffer, table.byteOffset, table.byteLength);
+      for (let at = 0; at + 32 <= table.length && view.getUint16(at) === 0xaa50; at += 32) {
+        found.set(text(table.subarray(at + 12, at + 28)), {
+          offset: view.getUint32(at + 4, true),
+          size: view.getUint32(at + 8, true),
+        });
+      }
+      return found;
+    }
+
+    // Whether each of `files` is inside the partition it is for in `parts`, at its address
+    const layoutMatches = (parts, files) =>
+      files.every(({ data, address, partition }) => {
+        const part = parts.get(partition);
+        return part && part.offset === address && data.length <= part.size;
+      });
+
+    // The sequence number of an entry of the OTA data partition, or 0 for one that is erased,
+    // corrupt or marked unusable: the number (little endian), a label, the state, then the CRC
+    // of the number
+    function otaSequence(entry) {
+      const view = new DataView(entry.buffer, entry.byteOffset, entry.byteLength);
+      let crc = 0;
+      for (const byte of entry.subarray(0, 4)) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+      }
+      const state = view.getUint32(24, true);
+      const usable = ~crc >>> 0 === view.getUint32(28, true) && state !== 3 && state !== 4;
+      return usable && view.getUint32(0, true) !== 0xffffffff ? view.getUint32(0, true) : 0;
+    }
+
+    // The version of the SawThat Frame firmware in the image starting with `head`, or null for
+    // anything else
+    function firmwareVersion(head) {
+      const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+      const field = (at) => text(head.subarray(DESC_OFFSET + at, DESC_OFFSET + at + 32));
+      const ours =
+        head[0] === 0xe9 &&
+        view.getUint32(DESC_OFFSET, true) === DESC_MAGIC &&
+        field(DESC_PROJECT) === PROJECT;
+      return ours ? field(DESC_VERSION) : null;
+    }
+
+    // The version of SawThat Frame the frame starts, or null without one: the app slot is the
+    // one the OTA data entry with the highest sequence number names, the first slot without any
+    async function installedVersion(loader, parts) {
+      const slots = ["ota_0", "ota_1"].map((label) => parts.get(label)).filter(Boolean);
+      const otadata = parts.get("otadata");
+      if (!slots.length || !otadata) return null;
+      let sequence = 0;
+      for (const at of [otadata.offset, otadata.offset + SECTOR]) {
+        sequence = Math.max(sequence, otaSequence(await loader.readFlash(at, 32)));
+      }
+      const slot = slots[sequence ? (sequence - 1) % slots.length : 0];
+      return firmwareVersion(await loader.readFlash(slot.offset, 256));
+    }
+
     // Serial ports over WebUSB, for Chrome on Android without Web Serial
     const SERIAL_POLYFILL = "https://cdn.jsdelivr.net/npm/web-serial-polyfill@1.0.15/dist/serial.js";
 
@@ -349,6 +418,10 @@
             )
           : null;
 
+    // The frame's serial port, chosen by the user. With `openFrame`, all that asks the browser
+    // for a port.
+    const requestFrame = () => serial.requestPort();
+
     // Insecure pages have neither API, so that is checked first
     if (!window.isSecureContext) {
       $("installer").hidden = true;
@@ -358,7 +431,7 @@
       $("install-unsupported").hidden = false;
     }
 
-    // Shows a step of the install. `percent` null shows a moving bar for steps without progress.
+    // Shows a step of the install or update. `percent` null shows a moving bar for steps without progress.
     function show(text, { percent = null, tone = "", note = "" } = {}) {
       status.hidden = false;
       status.dataset.tone = tone;
@@ -391,13 +464,76 @@
       }
     }
 
-    // Installs the firmware, with `settingsData` and `fontData` in their areas if given
-    async function install(port, settingsData, fontData) {
+    // Connects to the bootloader of the frame on `port` and runs `work` with its loader, then
+    // restarts the frame, into what `work` wrote or back into what it had after a failure
+    async function withLoader(port, work) {
       show("Loading the installer");
       const { ESPLoader, Transport } = await step(
         "Couldn't load the installer. Check your connection and try again.",
         () => import(ESPTOOL),
       );
+      const transport = new Transport(port);
+      const loader = new ESPLoader({ transport, baudrate: 115200, enableTracing: false });
+      try {
+        show("Connecting to the frame");
+        await step(
+          "Couldn't connect to the frame. Press KEY on the frame to wake it, then try again.",
+          async () => {
+            await loader.main();
+            await loader.flashId();
+          },
+        );
+        await work(loader);
+        show("Restarting the frame");
+      } finally {
+        try {
+          await transport.setRTS(true);
+          await sleep(100);
+          await loader.after();
+        } catch {}
+        await transport.disconnect().catch(() => {});
+      }
+    }
+
+    // Writes `files` to flash, showing `text` with the progress; `failure` if it stops
+    async function write(loader, files, text, failure) {
+      const total = files.reduce((sum, file) => sum + file.data.length, 0);
+      let finished = 0;
+      show(text, { percent: 0 });
+      await step(failure, () =>
+        loader.writeFlash({
+          fileArray: files,
+          flashSize: "keep",
+          flashMode: "keep",
+          flashFreq: "keep",
+          eraseAll: false,
+          compress: true,
+          // `written` counts compressed bytes; scale to the file to report overall progress
+          reportProgress: (index, written, size) => {
+            const done = finished + (written / size) * files[index].data.length;
+            if (written === size) finished += files[index].data.length;
+            show(text, { percent: Math.floor((done / total) * 100) });
+          },
+        }),
+      );
+    }
+
+    // Follows the restarted frame's log, showing `done` with the note `check` has on its boot
+    async function watch(port, done, check = () => "") {
+      form.hidden = true;
+      // Flashing is over; watching the log is safe to leave
+      busy = false;
+      await watchFrame(port.getInfo(), (boot) => {
+        const note = boot
+          ? check(boot)
+          : "Written, but the frame didn't report back. If its screen doesn't change within a minute, press KEY.";
+        show(done, { percent: 100, tone: "done", note });
+      });
+    }
+
+    // Brings the frame on `port` up to date: installs the firmware unless the frame already runs
+    // the latest, and writes `files` to the areas the firmware applies when it starts
+    async function setUp(port, files) {
       const manifestUrl = new URL("manifest.json", location.href);
       const manifest = await step("Couldn't load the firmware manifest.", async () => {
         // Revalidated, as it names the current release; the firmware file is named per build
@@ -406,25 +542,39 @@
         return response.json();
       });
 
-      const transport = new Transport(port);
-      const loader = new ESPLoader({ transport, baudrate: 115200, enableTracing: false });
-      try {
-        show("Connecting to the frame");
-        await step(
-          "Couldn't connect to the frame. Hold BOOT, press RESET, release BOOT, then try again.",
-          async () => {
-            await loader.main();
-            await loader.flashId();
-          },
-        );
+      // The version found on the frame, and whether the firmware was written
+      let found = null;
+      let installed = false;
+      await withLoader(port, async (loader) => {
         const chip = loader.chip.CHIP_NAME;
         const build = manifest.builds.find((b) => b.chipFamily === chip);
         if (!build) {
           throw new InstallError(`This board (${chip}) isn't supported. The frame uses an ESP32-S3.`);
         }
 
+        show("Checking the frame");
+        const current = await step(
+          "Couldn't read the frame's flash. Wake it with KEY and try again.",
+          async () => {
+            const parts = partitions(await loader.readFlash(TABLE_OFFSET, TABLE_SIZE));
+            found = await installedVersion(loader, parts);
+            return `v${found}` === manifest.version && layoutMatches(parts, files);
+          },
+        );
+        if (current) {
+          if (files.length) {
+            await write(
+              loader,
+              files,
+              "Writing the settings",
+              "Writing stopped partway. Wake the frame with KEY and try again; its firmware is untouched.",
+            );
+          }
+          return;
+        }
+
         show("Downloading the firmware");
-        const files = await step(
+        const firmware = await step(
           "Couldn't download the firmware. Check your connection and try again.",
           () =>
             Promise.all(
@@ -436,66 +586,35 @@
               }),
             ),
         );
-        if (settingsData) files.push({ data: settingsData, address: SETTINGS_OFFSET });
-        if (fontData) files.push({ data: fontData, address: FONT_OFFSET });
-        const total = files.reduce((sum, file) => sum + file.data.length, 0);
 
         // Always erase, so nothing from earlier firmware stays in flash
         show("Erasing the frame, this can take a minute");
         await step("Erasing failed. Reconnect the frame and try again.", () => loader.eraseFlash());
 
-        show("Writing the firmware", { percent: 0 });
-        let finished = 0;
-        await step(
+        await write(
+          loader,
+          [...firmware, ...files],
+          "Writing the firmware",
           "Writing stopped partway. Reconnect the frame and try again; it won't start until a write completes.",
-          () =>
-            loader.writeFlash({
-              fileArray: files,
-              flashSize: "keep",
-              flashMode: "keep",
-              flashFreq: "keep",
-              eraseAll: false,
-              compress: true,
-              // `written` counts compressed bytes; scale to the file to report overall progress
-              reportProgress: (index, written, size) => {
-                const done = finished + (written / size) * files[index].data.length;
-                if (written === size) finished += files[index].data.length;
-                show("Writing the firmware", { percent: Math.floor((done / total) * 100) });
-              },
-            }),
         );
-
-        show("Restarting the frame");
-      } finally {
-        // Restart the frame into the new firmware, or back into the old one after a failure
-        try {
-          await transport.setRTS(true);
-          await sleep(100);
-          await loader.after();
-        } catch {}
-        await transport.disconnect().catch(() => {});
-      }
+        installed = true;
+      });
 
       const revision = manifest.revision ? ` (${manifest.revision})` : "";
-      const installed = `Installed ${manifest.name} ${manifest.version}${revision}`;
-      form.hidden = true;
-      $("install-keep").hidden = true;
-      // Flashing is over; watching the log is safe to leave
-      busy = false;
-      await watchFrame(port.getInfo(), (boot) => {
-        let note = "";
-        if (!boot) {
-          note =
-            "Written, but the frame didn't report back. If its screen doesn't change within a minute, press RESET.";
-        } else if (
-          boot.version &&
-          (`v${boot.version}` !== manifest.version ||
-            (manifest.revision && boot.revision !== manifest.revision))
-        ) {
-          note = `The frame is running v${boot.version} (${boot.revision}), not the version just written. Try installing again.`;
-        }
-        show(installed, { percent: 100, tone: "done", note });
-      });
+      const release = `${manifest.name} ${manifest.version}`;
+      const done = installed
+        ? `Installed ${release}${revision}${found ? `, replacing v${found}` : ""}`
+        : files.length
+          ? `Settings sent. The frame already runs ${release}, and applies them as it starts.`
+          : `Nothing to do. The frame already runs ${release}; enter settings to change them.`;
+      await watch(port, done, (boot) =>
+        installed &&
+        boot.version &&
+        (`v${boot.version}` !== manifest.version ||
+          (manifest.revision && boot.revision !== manifest.revision))
+          ? `The frame is running v${boot.version} (${boot.revision}), not the version just written. Try again.`
+          : "",
+      );
     }
 
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -595,31 +714,36 @@
 
     $("installer").addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (!keepSettings.checked && !validSettings()) return;
-      if (!keepSettings.checked && !fontInput.reportValidity()) return;
-      const settingsData = keepSettings.checked ? null : settingsSector();
+      // The settings and the font for their partitions, or nothing to leave the frame's own
+      const files = [];
+      if (hasSettings()) {
+        if (!validSettings()) return;
+        files.push({ data: settingsSector(), address: SETTINGS_OFFSET, partition: "settings" });
+      }
+      if (!fontInput.reportValidity()) return;
+      if (fontData) files.push({ data: fontData, address: FONT_OFFSET, partition: "font" });
       let port;
       try {
-        port = await serial.requestPort();
+        port = await requestFrame();
       } catch {
         return; // No port chosen
       }
 
       busy = true;
-      button.disabled = settings.disabled = keepSettings.disabled = true;
+      button.disabled = settings.disabled = true;
       try {
-        await install(port, settingsData, keepSettings.checked ? null : fontData);
+        await setUp(port, files);
       } catch (err) {
         const known = err instanceof InstallError;
         const cause = known ? err.cause : err;
-        show(known ? err.message : "The install failed. Reconnect the frame and try again.", {
+        show(known ? err.message : "That failed. Wake the frame with KEY and try again.", {
           tone: "error",
           note: cause ? String(cause.message ?? cause) : "",
         });
         button.textContent = "Try again";
       } finally {
         busy = false;
-        button.disabled = settings.disabled = keepSettings.disabled = false;
+        button.disabled = settings.disabled = false;
       }
     });
   </script>
