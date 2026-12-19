@@ -74,7 +74,7 @@ Characters the built-in font lacks are shown as `?`.
 
 | Key | Default | Purpose |
 |-----|---------|---------|
-| `WIFI_SSID` | required | WiFi network |
+| `WIFI_SSID` | required | WiFi network, on 2.4 GHz (the frame has no 5 GHz radio) |
 | `WIFI_PASS` | open network | WiFi password |
 | `SAWTHAT_USER_ID` | required | SawThat username (the name in `name.sawthat.band`), user ID or profile URL |
 | `REFRESH_MINUTES` | 15 | Minutes between artwork changes (1-1440) |
