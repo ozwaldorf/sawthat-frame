@@ -35,7 +35,7 @@
 ## Installation
 
 1. Insert a FAT32 SD card (cards up to 32GB usually are).
-2. Plug the frame into a computer over USB-C and open <https://ozwaldorf.github.io/sawthat-frame/>
+2. Plug the frame into a computer over USB-C and open <https://sawthat-frame.ossian.dev/>
    in Chrome or Edge. If the frame's serial port is not listed, press KEY to wake the frame; it
    has no reset button.
 3. Optionally enter your WiFi, SawThat user and a font, then press Connect. The page reads the

@@ -134,7 +134,7 @@ pub async fn fetch_bands<T: TcpConnect, D: Dns>(
 /// point elsewhere.
 const MANIFEST_URL: &str = match option_env!("SAWTHAT_MANIFEST_URL") {
     Some(url) => url,
-    None => "https://ozwaldorf.github.io/sawthat-frame/manifest.json",
+    None => "https://sawthat-frame.ossian.dev/manifest.json",
 };
 const MAX_MANIFEST: usize = 16 * 1024;
 /// Largest app image, the size of an app slot

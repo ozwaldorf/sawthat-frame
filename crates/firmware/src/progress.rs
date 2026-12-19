@@ -244,7 +244,7 @@ pub fn draw_installed(framebuffer: &mut Framebuffer, orientation: Orientation, v
 }
 
 /// Web installer address on the demo screen
-const SITE_ADDRESS: &str = "https://ozwaldorf.github.io/sawthat-frame/";
+const SITE_ADDRESS: &str = "https://sawthat-frame.ossian.dev/";
 /// Demo screen title, introduction, numbered steps, and closing note. The address follows the
 /// step ending in a colon.
 const DEMO_TITLE: &str = "Welcome to SawThat Frame";
