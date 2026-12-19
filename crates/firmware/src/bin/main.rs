@@ -1340,6 +1340,8 @@ async fn main(spawner: Spawner) -> ! {
             ($battery:expr) => {{
                 let per_screen = screen_items(orientation);
                 let mut shown = false;
+                // Whether the screens shown come from the cached list
+                let mut from_items = false;
                 let mut synced: Option<ConcertList> = None;
 
                 // Compose the next cached screen now; it is shown once the work is known
@@ -1468,7 +1470,6 @@ async fn main(spawner: Spawner) -> ! {
                         // Screens shown during the sync come from the cached list when it was
                         // shown, otherwise from `pool`: artwork on the card, then each new
                         // render, in order
-                        let mut from_items = false;
                         let mut pool: Vec<usize> =
                             (0..concerts.len()).filter(|&i| ready_flags[i]).collect();
                         let mut pool_shown = 0usize;
@@ -1745,6 +1746,19 @@ async fn main(spawner: Spawner) -> ! {
                     display::shuffle(&mut fresh, shuffle_seed);
                     if fresh != items {
                         info!("Concert list changed ({} concerts), reshuffling", fresh.len());
+                        // A cached screen with none of the current concerts, as after a change
+                        // of user, is replaced by a current one right away
+                        if shown
+                            && from_items
+                            && !fresh.is_empty()
+                            && !items.iter().any(|item| fresh.contains(item))
+                        {
+                            while epd.is_busy() {
+                                Timer::after(Duration::from_millis(DISPLAY_BUSY_POLL_MS)).await;
+                            }
+                            shown = false;
+                            use_partial = false;
+                        }
                         shuffle_seed = (rng.random() as u64) << 32 | rng.random() as u64;
                         display::shuffle(&mut fresh, shuffle_seed);
                         items = fresh;
